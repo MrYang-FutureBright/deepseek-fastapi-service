@@ -2,7 +2,9 @@
 import requests
 import os
 import logging
+import json
 from fastapi import HTTPException
+from tools import get_ticket
 
 logging.basicConfig(
     level=logging.INFO,
@@ -24,6 +26,25 @@ def request_model(messages):
             status_code=503,
             detail="异常"
         )
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_ticket",
+                "description": "根据工单编号查询工单状态和处理进度",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "ticket_id": {
+                            "type": "string",
+                            "description": "工单编号，例如 T1001"
+                        }
+                    },
+                    "required": ["ticket_id"]
+                }
+            }
+        }
+    ]
 
     headers = {
         "Authorization": f"Bearer {api_key}"
@@ -34,7 +55,9 @@ def request_model(messages):
         "messages": messages,
         "stream": False,
         "max_tokens": 512,
-        "thinking": {"type": "disabled"}
+        "thinking": {"type": "disabled"},
+        "tools": tools,
+        "tool_choice":"auto"
     }
     try:
         response = requests.post(
@@ -58,7 +81,16 @@ def request_model(messages):
 
     try:
         data = response.json()
-        answer = data["choices"][0]["message"]["content"]
+        message = data["choices"][0]["message"]
+
+        print(json.dumps(message, ensure_ascii=False, indent=4))
+
+        # 判断模型是否请求调用工具
+        if message.get("tool_calls"):
+            return "模型已生成工具调用，请查看终端"
+
+        # 没有工具调用时，读取普通文本回答
+        answer = message.get("content")
 
     except (ValueError, KeyError, IndexError, TypeError) as e:
         raise HTTPException(
