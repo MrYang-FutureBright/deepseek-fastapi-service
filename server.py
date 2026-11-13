@@ -3,6 +3,8 @@ from pydantic import BaseModel
 from chat import request_model
 import logging
 import time
+from pathlib import Path
+from fastapi.responses import FileResponse
 
 logging.basicConfig(
     level=logging.INFO,
@@ -13,6 +15,12 @@ logger=logging.getLogger(__name__)
 app=FastAPI()
 class Question(BaseModel):
     question: str
+
+@app.get("/ui", include_in_schema=False)
+def chat_ui():
+    html_path = Path(__file__).resolve().parent / "static" / "index.html"
+    return FileResponse(html_path)
+
 @app.get("/health")
 def health():
     return {"status":"OK"}

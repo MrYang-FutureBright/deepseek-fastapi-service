@@ -1,0 +1,185 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent 智能助手</title>
+
+  <!-- Markdown 解析 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/15.0.12/lib/marked.umd.min.js"></script>
+
+  <!-- HTML 安全过滤 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.2.6/purify.min.js"></script>
+
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #f5f6fa;
+      margin: 0;
+    }
+
+    .container {
+      max-width: 850px;
+      margin: 40px auto;
+      padding: 24px;
+      background: white;
+      border-radius: 12px;
+    }
+
+    #messages {
+      min-height: 400px;
+      max-height: 65vh;
+      overflow-y: auto;
+    }
+
+    .message {
+      padding: 14px 18px;
+      margin: 12px 0;
+      border-radius: 10px;
+      line-height: 1.7;
+      overflow-wrap: anywhere;
+    }
+
+    .user {
+      background: #dceaff;
+      margin-left: 20%;
+      white-space: pre-wrap;
+    }
+
+    .assistant {
+      background: #f1f3f5;
+      margin-right: 12%;
+    }
+
+    .message p:last-child {
+      margin-bottom: 0;
+    }
+
+    .message pre {
+      overflow-x: auto;
+      padding: 12px;
+      background: #e4e8ef;
+      border-radius: 8px;
+    }
+
+    form {
+      display: flex;
+      gap: 10px;
+      margin-top: 20px;
+    }
+
+    input {
+      flex: 1;
+      min-width: 0;
+      padding: 12px;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+    }
+
+    button {
+      padding: 12px 22px;
+      border: 0;
+      border-radius: 8px;
+      background: #2563eb;
+      color: white;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="container">
+    <h2>Agent 智能助手</h2>
+
+    <div id="messages"></div>
+
+    <form id="chatForm">
+      <input
+        id="question"
+        placeholder="请输入问题，例如：查询 T1001 工单"
+        required
+      >
+      <button id="sendBtn" type="submit">发送</button>
+    </form>
+  </div>
+
+  <script>
+    const messages = document.getElementById("messages");
+    const form = document.getElementById("chatForm");
+    const input = document.getElementById("question");
+    const button = document.getElementById("sendBtn");
+
+    function addMessage(content, role) {
+      const div = document.createElement("div");
+      div.className = "message " + role;
+
+      if (role === "assistant") {
+        // Markdown -> HTML -> 安全过滤
+        if (typeof marked !== "undefined" &&
+            typeof DOMPurify !== "undefined") {
+          const html = marked.parse(content);
+          div.innerHTML = DOMPurify.sanitize(html);
+        } else {
+          div.textContent = content;
+        }
+      } else {
+        // 用户输入始终作为纯文本显示
+        div.textContent = content;
+      }
+
+      messages.appendChild(div);
+      messages.scrollTop = messages.scrollHeight;
+      return div;
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+
+      const question = input.value.trim();
+      if (!question) return;
+
+      addMessage(question, "user");
+      input.value = "";
+      button.disabled = true;
+
+      const loading = addMessage("正在思考...", "assistant");
+
+      try {
+        const response = await fetch("/chat", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ question })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.detail || "请求失败");
+        }
+
+        if (typeof data.answer !== "string") {
+          throw new Error("服务器未返回有效答案");
+        }
+
+        loading.remove();
+        addMessage(data.answer, "assistant");
+
+      } catch (error) {
+        loading.remove();
+        addMessage("请求失败：" + error.message, "user");
+      } finally {
+        button.disabled = false;
+        input.focus();
+      }
+    });
+  </script>
+</body>
+</html>

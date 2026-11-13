@@ -24,7 +24,7 @@ def request_model(messages):
         )
         raise HTTPException(
             status_code=503,
-            detail="异常"
+            detail="api异常"
         )
     tools = [
         {
@@ -83,16 +83,85 @@ def request_model(messages):
         data = response.json()
         message = data["choices"][0]["message"]
 
-        print(json.dumps(message, ensure_ascii=False, indent=4))
+        print("第一次模型响应：", message)
 
-        # 判断模型是否请求调用工具
-        if message.get("tool_calls"):
-            return "模型已生成工具调用，请查看终端"
+        tool_calls = message.get("tool_calls")
 
-        # 没有工具调用时，读取普通文本回答
+        if tool_calls:
+            # 保存模型发出的工具调用请求
+            messages.append(message)
+
+            for tool_call in tool_calls:
+                function_name = tool_call["function"]["name"]
+
+                if function_name != "get_ticket":
+                    raise HTTPException(
+                        status_code=502,
+                        detail="不支持的工具"
+                    )
+
+                arguments = json.loads(
+                    tool_call["function"]["arguments"]
+                )
+
+                ticket_id = arguments.get("ticket_id")
+
+                if not isinstance(ticket_id, str) or not ticket_id.strip():
+                    raise HTTPException(
+                        status_code=502,
+                        detail="工具参数无效"
+                    )
+
+                # 执行工具
+                result = get_ticket(ticket_id.strip())
+
+                print("工具执行结果：", result)
+
+                # 保存工具执行结果
+                messages.append(
+                    {
+                    "role": "tool",
+                    "tool_call_id": tool_call["id"],
+                    "content": json.dumps(
+                        result,
+                        ensure_ascii=False
+                        )
+                    }
+                )
+
+            # 更新请求消息
+            payload["messages"] = messages
+            payload["tool_choice"] = "none"
+
+            # 第二次请求大模型
+            try:
+                response = requests.post(
+                    url="https://api.deepseek.com/chat/completions",
+                    headers=headers,
+                    json=payload,
+                    timeout=60
+                )
+                response.raise_for_status()
+
+            except requests.exceptions.Timeout as e:
+                raise HTTPException(
+                    status_code=504,
+                    detail="等待模型响应超时"
+                ) from e
+
+            except requests.exceptions.RequestException as e:
+                raise HTTPException(
+                    status_code=502,
+                    detail="请求失败"
+                ) from e
+
+            data = response.json()
+            message = data["choices"][0]["message"]
+
+        # 提取模型的自然语言回答
         answer = message.get("content")
 
-    except (ValueError, KeyError, IndexError, TypeError) as e:
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         raise HTTPException(
             status_code=502,
             detail="返回异常"
@@ -105,7 +174,6 @@ def request_model(messages):
         )
 
     return answer
-
 
 class ChatSession:
     def __init__(self, system_prompt):
