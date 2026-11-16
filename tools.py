@@ -1,3 +1,4 @@
+from pathlib import Path
 # 模拟数据，用工单编号作为字典的键
 TICKETS = {
     "T1001": {
@@ -39,7 +40,37 @@ def get_ticket(ticket_id):
             "ticket_id": ticket_id,
             "ticket": ticket
     }
-if __name__ =="__main__":
-    print(get_ticket("T1001"))
-    print(get_ticket("T9999"))
+def search_doc(query):
+    query=query.strip().lower()
+    if not query:
+        return []
+    docs_dir=Path(__file__).parent / "docs"
+    results=[]
+    for path in sorted(docs_dir.glob("*.md")):
+        content=path.read_text(encoding="utf-8")
+        keywords=[]
+        for line in content.splitlines():
+            line=line.strip()
+            if line.startswith("关键词"):
+                words=line.removeprefix("关键词：").split("、")
+                for word in words:
+                    word=word.strip().lower()
+                    if word:
+                        keywords.append(word)
+                break
+        matched=[]
+        for keyword in keywords:
+            if keyword in query:
+                matched.append(keyword)
+            if matched:
+                results.append(
+                    {
+                        "doc_id":path.stem,
+                        "content":content,
+                        "matched_keywords":matched
+                    }
+                )
+    return results
+
+
 

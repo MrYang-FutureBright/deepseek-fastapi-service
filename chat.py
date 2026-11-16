@@ -1,10 +1,11 @@
+from multiprocessing.connection import answer_challenge
 
 import requests
 import os
 import logging
 import json
 from fastapi import HTTPException
-from tools import get_ticket
+from tools import get_ticket,search_doc
 
 logging.basicConfig(
     level=logging.INFO,
@@ -12,6 +13,28 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+def send_model_requests(headers,payload):
+    try:
+        response=requests.post(
+            url="https://api.deepseek.com/chat/completions",
+            headers=headers,
+            json=payload,
+            timeout=60
+        )
+        response.raise_for_status()
+    except requests.exceptions.Timeout as e:
+        raise HTTPException(504, "等待 DeepSeek 响应超时，请稍后重试") from e
+    except requests.exceptions.RequestException as e:
+        raise HTTPException(502, "请求失败") from e
+
+    try:
+        message=response.json()["choice"][0]["messages"]
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise HTTPException(502, "模型响应格式异常") from e
+    if not isinstance(message, dict):
+        raise HTTPException(502, "模型消息格式异常")
+    return message
 
 
 def request_model(messages):
@@ -43,6 +66,24 @@ def request_model(messages):
                     "required": ["ticket_id"]
                 }
             }
+        },
+
+        {
+            "type": "function",
+            "function": {
+                "name": "search_doc",
+                "description":"搜索排障文档。用户询问故障原因或处理方法时使用。",
+                "parameters":{
+                    "type": "object",
+                    "properties":{
+                        "query":{
+                            "type":"string",
+                            "description":"用户的排障问题，保留错误码和故障描述，例如：接口返回 504 怎么排查？"
+                        }
+                    },
+                        "required":["query"]
+                }
+            }
         }
     ]
 
@@ -59,121 +100,59 @@ def request_model(messages):
         "tools": tools,
         "tool_choice":"auto"
     }
-    try:
-        response = requests.post(
-            url="https://api.deepseek.com/chat/completions",
-            headers=headers,
-            json=payload,
-            timeout=60
-        )
-        response.raise_for_status()
-
-    except requests.exceptions.Timeout as e:
-        raise HTTPException(
-            status_code=504,
-            detail="等待 DeepSeek 响应超时，请稍后重试"
-        ) from e
-    except requests.exceptions.RequestException as e:
-        raise HTTPException(
-            status_code=502,
-            detail="请求失败"
-        ) from e
-
-    try:
-        data = response.json()
-        message = data["choices"][0]["message"]
-
-        print("第一次模型响应：", message)
-
-        tool_calls = message.get("tool_calls")
-
-        if tool_calls:
-            # 保存模型发出的工具调用请求
-            messages.append(message)
-
-            for tool_call in tool_calls:
-                function_name = tool_call["function"]["name"]
-
-                if function_name != "get_ticket":
-                    raise HTTPException(
-                        status_code=502,
-                        detail="不支持的工具"
-                    )
-
-                arguments = json.loads(
-                    tool_call["function"]["arguments"]
+    max_requests=4
+    for round_no in range(1,max_requests+1):
+        message=send_model_requests(headers,payload)
+        tool_calls=message.get("tool_calls")
+        #模型给出最后答案，问答结束
+        if not tool_calls:
+            answer=message.get("content")
+            if not isinstance(answer, dict):
+                raise HTTPException(
+                    502,
+                    "上游响应无效"
                 )
-
-                ticket_id = arguments.get("ticket_id")
-
-                if not isinstance(ticket_id, str) or not ticket_id.strip():
-                    raise HTTPException(
-                        status_code=502,
-                        detail="工具参数无效"
-                    )
-
-                # 执行工具
-                result = get_ticket(ticket_id.strip())
-
-                print("工具执行结果：", result)
-
-                # 保存工具执行结果
-                messages.append(
-                    {
-                    "role": "tool",
-                    "tool_call_id": tool_call["id"],
-                    "content": json.dumps(
-                        result,
-                        ensure_ascii=False
-                        )
-                    }
-                )
-
-            # 更新请求消息
-            payload["messages"] = messages
-            payload["tool_choice"] = "none"
-
-            # 第二次请求大模型
+            return answer
+        if round_no==max_requests:
+            raise HTTPException(
+                502,
+                "已达到模型请求工具次数上限"
+            )
+        messages.append(message)
+        for tool_call in tool_calls:
             try:
-                response = requests.post(
-                    url="https://api.deepseek.com/chat/completions",
-                    headers=headers,
-                    json=payload,
-                    timeout=60
-                )
-                response.raise_for_status()
+                call_id=tool_call["id"]
+                function=tool_call["function"]
+                function_name=function["name"]
+                arguments=json.loads(function["arguments"])
+            except (KeyError,TypeError,ValueError) as e:
+                raise HTTPException(502,"模型返回的工具调用格式无效") from e
 
-            except requests.exceptions.Timeout as e:
-                raise HTTPException(
-                    status_code=504,
-                    detail="等待模型响应超时"
-                ) from e
+            if not isinstance(arguments, dict):
+                raise HTTPException(502,"工具参数无效")
+            if function_name=="get_ticket":
+                ticked_id=arguments.get("ticked_id")
+                if not isinstance(ticked_id, str):
+                    raise HTTPException(502,"工单编号必须为字符串")
+                result=get_ticket(ticked_id.strip())
 
-            except requests.exceptions.RequestException as e:
-                raise HTTPException(
-                    status_code=502,
-                    detail="请求失败"
-                ) from e
+            elif function_name=="search_doc":
+                query=arguments.get("query")
+                if not isinstance(query, str) or not query:
+                    raise HTTPException(502,"搜索内容必须为非空字符串")
+                result=search_doc(query.strip())
+            else:
+                raise HTTPException(502,"不支持的工具")
 
-            data = response.json()
-            message = data["choices"][0]["message"]
+            logger.info("第 %s 轮执行了工具 %s",round_no,function_name)
+            messages.append(
+                {
+                    "role":"tool",
+                    "tool_call_id": call_id,
+                    "content":json.dumps(result,ensure_ascii=False)
 
-        # 提取模型的自然语言回答
-        answer = message.get("content")
-
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
-        raise HTTPException(
-            status_code=502,
-            detail="返回异常"
-        ) from e
-
-    if not isinstance(answer, str) or not answer.strip():
-        raise HTTPException(
-            status_code=502,
-            detail="上游响应无效"
-        )
-
-    return answer
+                }
+            )
 
 class ChatSession:
     def __init__(self, system_prompt):
