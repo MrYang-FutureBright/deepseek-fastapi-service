@@ -1,5 +1,3 @@
-from multiprocessing.connection import answer_challenge
-
 import requests
 import os
 import logging
@@ -29,7 +27,7 @@ def send_model_requests(headers,payload):
         raise HTTPException(502, "请求失败") from e
 
     try:
-        message=response.json()["choice"][0]["messages"]
+        message=response.json()["choices"][0]["message"]
     except (ValueError, KeyError, IndexError, TypeError) as e:
         raise HTTPException(502, "模型响应格式异常") from e
     if not isinstance(message, dict):
@@ -107,7 +105,7 @@ def request_model(messages):
         #模型给出最后答案，问答结束
         if not tool_calls:
             answer=message.get("content")
-            if not isinstance(answer, dict):
+            if not isinstance(answer, str):
                 raise HTTPException(
                     502,
                     "上游响应无效"
@@ -131,16 +129,17 @@ def request_model(messages):
             if not isinstance(arguments, dict):
                 raise HTTPException(502,"工具参数无效")
             if function_name=="get_ticket":
-                ticked_id=arguments.get("ticked_id")
-                if not isinstance(ticked_id, str):
+                ticket_id=arguments.get("ticket_id")
+                if not isinstance(ticket_id, str) or not ticket_id.strip():
                     raise HTTPException(502,"工单编号必须为字符串")
-                result=get_ticket(ticked_id.strip())
+                result=get_ticket(ticket_id.strip())
 
             elif function_name=="search_doc":
                 query=arguments.get("query")
-                if not isinstance(query, str) or not query:
+                if not isinstance(query, str) or not query.strip():
                     raise HTTPException(502,"搜索内容必须为非空字符串")
                 result=search_doc(query.strip())
+                logger.info("搜索词=%r，命中文档=%s", query, [doc["doc_id"] for doc in result])
             else:
                 raise HTTPException(502,"不支持的工具")
 

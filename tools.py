@@ -62,14 +62,15 @@ def search_doc(query):
         for keyword in keywords:
             if keyword in query:
                 matched.append(keyword)
-            if matched:
-                results.append(
-                    {
-                        "doc_id":path.stem,
-                        "content":content,
-                        "matched_keywords":matched
-                    }
-                )
+
+        if matched:
+            results.append(
+                {
+                    "doc_id":path.stem,
+                    "content":content,
+                    "matched_keywords":matched
+                }
+            )
     return results
 
 
