@@ -1,4 +1,5 @@
 from pathlib import Path
+import sqlite3
 # 模拟数据，用工单编号作为字典的键
 TICKETS = {
     "T1001": {
@@ -28,18 +29,40 @@ TICKETS = {
     }
 }
 def get_ticket(ticket_id):
-    ticket=TICKETS.get(ticket_id)
-    if ticket is None:
-        return {
+    db_path=Path(__file__).with_name("tickets.db")
+    conn=sqlite3.connect(db_path)
+    try:
+        cursor=conn.execute(
+            """
+            SELECT title,status,note
+            from tickets
+            where ticket_id=?
+            
+            """,
+            (ticket_id,)
+        )
+        row=cursor.fetchone()
+    finally:
+        conn.close()
+
+    if row is None:
+        return{
             "ok": False,
             "ticket_id": ticket_id,
             "error": "工单不存在"
         }
-    return {
-            "ok": True,
-            "ticket_id": ticket_id,
-            "ticket": ticket
+
+    return{
+        "ok": True,
+        "ticket_id": ticket_id,
+        "ticket": {
+            "title": row[0],
+            "status": row[1],
+            "note": row[2]
+        }
     }
+
+
 def search_doc(query):
     query=query.strip().lower()
     if not query:
@@ -72,6 +95,8 @@ def search_doc(query):
                 }
             )
     return results
-
+if __name__=="__main__":
+    print(get_ticket("T1001"))
+    print(get_ticket("T9999"))
 
 

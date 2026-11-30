@@ -5,6 +5,8 @@ import logging
 import time
 from pathlib import Path
 from fastapi.responses import FileResponse
+from chat import ChatSession
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -13,8 +15,18 @@ logging.basicConfig(
 logger=logging.getLogger(__name__)
 
 app=FastAPI()
+sessions={}
+SYSTEM_PROMPT = (
+    "你是工单排障助手。"
+    "工单信息以工具查询结果为准，排障建议以检索到的文档为依据。"
+    "区分已经确认的事实和可能的原因，不要编造。"
+)
+
 class Question(BaseModel):
     question: str
+    session_id: str
+
+
 
 @app.get("/ui", include_in_schema=False)
 def chat_ui():
@@ -27,43 +39,44 @@ def health():
 
 @app.post("/chat")
 def chat(data: Question):
-    logger.info("受到请求")
-
-    question = data.question.strip()
-    if not question:
-        logger.warning("用户提交了空问题 status_code=400")
-        raise HTTPException(
-            status_code=400,
-            detail="问题不可为空"
-        )
-    message=[
-        {"role": "system","content": "你是一个AI助手"},
-        {"role": "user","content": question}
-    ]
     start=time.perf_counter()
+    session_id=data.session_id.strip()
+    question=data.question.strip()
+    if not session_id:
+        raise HTTPException(
+            400,
+            "会话编号不可为空"
+        )
+    if not question:
+        raise HTTPException(
+            400,
+            "问题不能为空"
+        )
+    if session_id not in sessions:
+        sessions[session_id]=ChatSession(SYSTEM_PROMPT)
+    session=sessions[session_id]
     try:
-        answer=request_model(message)
-        if answer is None:
-            raise HTTPException(
-            status_code=502,
-            detail="模型请求失败"
-            )
+        answer=session.ask(question)
     except HTTPException as e:
         elapsed=time.perf_counter()-start
         logger.error(
-        "模型调用失败 status=%s detail=%s elapsed=%.3fs",
-        e.status_code,
-              e.detail,
-              elapsed
+            "模型调用失败 session_id=%s detail=%s status=%s elapsed=%,3fs",
+            session_id,
+            e.detail,
+            e.status_code,
+            elapsed
         )
         raise
-
     elapsed=time.perf_counter()-start
     logger.info(
-        "模型成功返回答案 elapsed=%.3fs",
+        "模型返回正确答案"
+        "session_id=%s elapsed=%,3fs",
+        session_id,
         elapsed
     )
-    return {"answer":answer}
-
+    return {
+        "session_id": session_id,
+        "answer": answer
+    }
 
 
