@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -27,6 +26,13 @@
       border-radius: 12px;
     }
 
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
     #messages {
       min-height: 400px;
       max-height: 65vh;
@@ -50,6 +56,17 @@
     .assistant {
       background: #f1f3f5;
       margin-right: 12%;
+      white-space: pre-wrap;
+    }
+
+    .assistant.markdown {
+      white-space: normal;
+    }
+
+    .error {
+      background: #fee2e2;
+      color: #991b1b;
+      white-space: pre-wrap;
     }
 
     .message p:last-child {
@@ -86,6 +103,10 @@
       cursor: pointer;
     }
 
+    #newChatBtn {
+      background: #475569;
+    }
+
     button:disabled {
       opacity: 0.5;
       cursor: not-allowed;
@@ -95,91 +116,340 @@
 
 <body>
   <div class="container">
-    <h2>Agent 智能助手</h2>
 
-    <div id="messages"></div>
+    <div class="header">
+      <h2>Agent 智能助手</h2>
+      <button id="newChatBtn" type="button">
+        新建会话
+      </button>
+    </div>
+
+    <div id="messages" aria-live="polite"></div>
 
     <form id="chatForm">
       <input
         id="question"
+        aria-label="请输入问题"
         placeholder="请输入问题，例如：查询 T1001 工单"
+        autocomplete="off"
         required
       >
-      <button id="sendBtn" type="submit">发送</button>
+
+      <button id="sendBtn" type="submit">
+        发送
+      </button>
     </form>
+
   </div>
 
   <script>
+    // 获取页面中的各个元素
     const messages = document.getElementById("messages");
     const form = document.getElementById("chatForm");
     const input = document.getElementById("question");
-    const button = document.getElementById("sendBtn");
+    const sendButton = document.getElementById("sendBtn");
+    const newChatButton = document.getElementById("newChatBtn");
 
+    // 保存会话编号所使用的键
+    const SESSION_KEY = "agent_session_id";
+
+    // 从浏览器中读取之前保存的会话编号
+    let sessionId = sessionStorage.getItem(SESSION_KEY);
+
+    // 判断当前是否正在处理请求
+    let isBusy = false;
+
+
+    // 控制发送按钮和新建会话按钮
+    function setBusy(busy) {
+      isBusy = busy;
+      sendButton.disabled = busy;
+      newChatButton.disabled = busy;
+    }
+
+
+    // 在页面中添加一条聊天消息
     function addMessage(content, role) {
+
       const div = document.createElement("div");
+
       div.className = "message " + role;
 
-      if (role === "assistant") {
-        // Markdown -> HTML -> 安全过滤
-        if (typeof marked !== "undefined" &&
-            typeof DOMPurify !== "undefined") {
-          const html = marked.parse(content);
-          div.innerHTML = DOMPurify.sanitize(html);
-        } else {
-          div.textContent = content;
-        }
+      // 对模型回答进行 Markdown 渲染
+      if (
+        role === "assistant" &&
+        typeof marked !== "undefined" &&
+        typeof DOMPurify !== "undefined"
+      ) {
+
+        const html = marked.parse(content);
+
+        div.innerHTML = DOMPurify.sanitize(html);
+
+        div.classList.add("markdown");
+
       } else {
-        // 用户输入始终作为纯文本显示
+
+        // 用户输入和错误提示使用纯文本显示
         div.textContent = content;
       }
 
       messages.appendChild(div);
+
+      // 自动滚动到最新消息
       messages.scrollTop = messages.scrollHeight;
+
       return div;
     }
 
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
 
-      const question = input.value.trim();
-      if (!question) return;
+    // 根据当前会话编号读取历史聊天记录
+    async function loadHistory() {
 
-      addMessage(question, "user");
-      input.value = "";
-      button.disabled = true;
+      const currentId = sessionId;
 
-      const loading = addMessage("正在思考...", "assistant");
+      // 加载期间禁止发送问题和新建会话
+      setBusy(true);
+
+      input.disabled = true;
+
+      const loading = addMessage(
+        "正在加载历史记录…",
+        "assistant"
+      );
 
       try {
+
+        // 向 FastAPI 的历史记录接口发送 GET 请求
+        const response = await fetch(
+          `/history/${encodeURIComponent(currentId)}`,
+          {
+            method: "GET",
+            cache: "no-store"
+          }
+        );
+
+        // 判断 HTTP 请求是否成功
+        if (!response.ok) {
+          throw new Error(
+            `历史记录查询失败（HTTP ${response.status}）`
+          );
+        }
+
+        // 将后端返回的 JSON 解析为 JavaScript 对象
+        const data = await response.json();
+
+        // 如果会话已经切换，就不再加载旧会话的数据
+        if (currentId !== sessionId) {
+          return;
+        }
+
+        // 检查后端返回的数据格式
+        if (
+          data.session_id !== currentId ||
+          !Array.isArray(data.messages)
+        ) {
+          throw new Error("历史记录的会话编号或消息格式异常");
+        }
+
+        // 清空当前页面中的消息，防止重复显示
+        messages.replaceChildren();
+
+        // 遍历历史记录并重新显示
+        for (const message of data.messages) {
+
+          // 只显示用户消息和模型回答
+          if (
+            message.role !== "user" &&
+            message.role !== "assistant"
+          ) {
+            continue;
+          }
+
+          // 跳过无效消息和空消息
+          if (
+            typeof message.content !== "string" ||
+            !message.content.trim()
+          ) {
+            continue;
+          }
+
+          // 将历史消息重新渲染到页面
+          addMessage(message.content, message.role);
+        }
+
+      } catch (error) {
+
+        if (currentId === sessionId) {
+
+          addMessage(
+            "无法恢复聊天记录，请刷新重试。" + error.message,
+            "error"
+          );
+        }
+
+      } finally {
+
+        loading.remove();
+
+        // 恢复按钮和输入框
+        setBusy(false);
+
+        input.disabled = false;
+
+        input.focus();
+      }
+    }
+
+
+    // 创建一个新的会话
+    function startNewChat() {
+
+      if (isBusy) {
+        return;
+      }
+
+      // 生成新的随机会话编号
+      sessionId = crypto.randomUUID();
+
+      // 将新编号保存到浏览器
+      sessionStorage.setItem(
+        SESSION_KEY,
+        sessionId
+      );
+
+      // 清空页面上的聊天内容
+      messages.replaceChildren();
+
+      input.value = "";
+
+      input.focus();
+    }
+
+
+    // 点击新建会话按钮时执行
+    newChatButton.addEventListener(
+      "click",
+      startNewChat
+    );
+
+
+    // 用户提交问题时执行
+    form.addEventListener("submit", async (event) => {
+
+      // 阻止表单默认刷新页面
+      event.preventDefault();
+
+      // 防止重复发送请求
+      if (isBusy) {
+        return;
+      }
+
+      // 获取用户输入的问题
+      const question = input.value.trim();
+
+      if (!question) {
+        return;
+      }
+
+      setBusy(true);
+
+      // 在页面中显示用户的问题
+      addMessage(question, "user");
+
+      // 清空输入框
+      input.value = "";
+
+      const loading = addMessage(
+        "正在思考…",
+        "assistant"
+      );
+
+      try {
+
+        // 向 FastAPI 的聊天接口发送 POST 请求
         const response = await fetch("/chat", {
+
           method: "POST",
+
           headers: {
             "Content-Type": "application/json"
           },
-          body: JSON.stringify({ question })
+
+          // 每次提问都携带当前会话编号
+          body: JSON.stringify({
+            session_id: sessionId,
+            question: question
+          })
         });
 
+        // 解析后端返回的数据
         const data = await response.json();
 
+        // 检查 HTTP 请求是否成功
         if (!response.ok) {
-          throw new Error(data.detail || "请求失败");
+
+          const detail = data.detail;
+
+          const errorMessage =
+            typeof detail === "string"
+              ? detail
+              : detail
+                ? JSON.stringify(detail)
+                : `请求失败（HTTP ${response.status}）`;
+
+          throw new Error(errorMessage);
         }
 
-        if (typeof data.answer !== "string") {
+        // 检查模型回答是否有效
+        if (
+          typeof data.answer !== "string" ||
+          !data.answer.trim()
+        ) {
           throw new Error("服务器未返回有效答案");
         }
 
-        loading.remove();
+        // 将模型回答显示到页面
         addMessage(data.answer, "assistant");
 
       } catch (error) {
-        loading.remove();
-        addMessage("请求失败：" + error.message, "user");
+
+        const errorMessage =
+          error instanceof Error
+            ? error.message
+            : String(error);
+
+        addMessage(
+          "请求失败：" + errorMessage,
+          "error"
+        );
+
       } finally {
-        button.disabled = false;
+
+        // 移除正在思考的提示
+        loading.remove();
+
+        // 恢复按钮
+        setBusy(false);
+
         input.focus();
       }
     });
+
+
+    // 页面初始化
+    // 每次打开或者刷新网页都会执行这里
+    if (sessionId) {
+
+      // 已经存在会话编号，恢复历史记录
+      loadHistory();
+
+    } else {
+
+      // 第一次打开页面，创建新会话
+      startNewChat();
+    }
+
   </script>
 </body>
 </html>

@@ -1,11 +1,11 @@
 from fastapi import FastAPI,HTTPException
 from pydantic import BaseModel
-from chat import request_model
 import logging
 import time
 from pathlib import Path
 from fastapi.responses import FileResponse
-from chat import ChatSession
+from langchain_agent_demo import askagent,get_history
+from uuid import uuid4
 
 
 logging.basicConfig(
@@ -13,18 +13,10 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s"
 )
 logger=logging.getLogger(__name__)
-
 app=FastAPI()
-sessions={}
-SYSTEM_PROMPT = (
-    "你是工单排障助手。"
-    "工单信息以工具查询结果为准，排障建议以检索到的文档为依据。"
-    "区分已经确认的事实和可能的原因，不要编造。"
-)
-
 class Question(BaseModel):
     question: str
-    session_id: str
+    session_id: str | None = None
 
 
 
@@ -37,46 +29,73 @@ def chat_ui():
 def health():
     return {"status":"OK"}
 
+@app.get("/history/{session_id}")
+def read_history(session_id: str):
+    session_id=session_id.strip()
+    if not session_id:
+        raise HTTPException(
+            status_code=400,
+            detail="会话编号不能为空"
+        )
+    history=get_history(session_id)
+    return {
+        "session_id": session_id,
+        "messages": history
+    }
+
 @app.post("/chat")
 def chat(data: Question):
     start=time.perf_counter()
-    session_id=data.session_id.strip()
+
     question=data.question.strip()
-    if not session_id:
-        raise HTTPException(
-            400,
-            "会话编号不可为空"
-        )
+    session_id=data.session_id
     if not question:
         raise HTTPException(
-            400,
-            "问题不能为空"
+            status_code=400,
+            detail="问题不能为空"
         )
-    if session_id not in sessions:
-        sessions[session_id]=ChatSession(SYSTEM_PROMPT)
-    session=sessions[session_id]
+    if data.session_id is None:
+        session_id=str(uuid4())
+    else:
+        session_id=data.session_id.strip()
+        if not session_id:
+            raise HTTPException(
+                status_code=400,
+                detail="会话编号不能为空"
+            )
     try:
-        answer=session.ask(question)
+        answer=askagent(question,session_id)
     except HTTPException as e:
         elapsed=time.perf_counter()-start
         logger.error(
-            "模型调用失败 session_id=%s detail=%s status=%s elapsed=%,3fs",
+            "Agent 调用失败 session_id=%s status=%s "
+            "detail=%s elapsed=%.3fs",
             session_id,
-            e.detail,
             e.status_code,
+            e.detail,
             elapsed
         )
         raise
-    elapsed=time.perf_counter()-start
+    except Exception as e:
+        elapsed = time.perf_counter() - start
+        logger.exception(
+            "Agent 执行异常 session_id=%s elapsed=%.3fs",
+            session_id,
+            elapsed
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Agent 执行失败，请查看服务端日志"
+        ) from e
+
+    elapsed = time.perf_counter() - start
     logger.info(
-        "模型返回正确答案"
-        "session_id=%s elapsed=%,3fs",
+        "Agent 返回答案 session_id=%s elapsed=%.3fs",
         session_id,
         elapsed
     )
+
     return {
         "session_id": session_id,
         "answer": answer
     }
-
-
